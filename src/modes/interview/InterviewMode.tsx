@@ -618,19 +618,13 @@ export default function InterviewMode({ heart, baseline, gazeRef, onCoach }: Pro
     );
   }
 
-  const progress = retryIndex !== null ? `Trying question ${retryIndex + 1} again` : `Question ${answers.length + 1} of ${QUESTION_COUNT}`;
   return (
     <div>
-      <div className="question-progress">
-        {retryIndex === null && (
-          <span className="progress-dots" aria-hidden>
-            {Array.from({ length: QUESTION_COUNT }, (_, i) => (
-              <span key={i} className={i < answers.length ? "done" : i === answers.length ? "now" : undefined} />
-            ))}
-          </span>
-        )}
-        {progress}
-      </div>
+      {retryIndex !== null && (
+        <div className="question-progress" style={{ color: color.muted, fontSize: 14 }}>
+          Trying question {retryIndex + 1} again
+        </div>
+      )}
       <div className="question-stage">
         <VoiceOrb levelRef={voiceLevelRef} active={phase === "speaking" || phase === "asking"} />
         <h2 key={question} className="question-text fade-up">
@@ -664,17 +658,6 @@ export default function InterviewMode({ heart, baseline, gazeRef, onCoach }: Pro
         <p className="voice fade-up" style={{ fontSize: "1.4rem", color: color.muted }}>
           Listening back to your answer...
         </p>
-      )}
-
-      {retryIndex === null && answers.length > 0 && (
-        <div style={{ marginTop: 56 }}>
-          <h3 style={{ marginBottom: 0 }}>So far</h3>
-          {answers.map((a, i) => (
-            <div key={i} className="fade-up">
-              <AnswerCard a={a} n={i + 1} coachings={coachings} />
-            </div>
-          ))}
-        </div>
       )}
     </div>
   );
