@@ -90,24 +90,38 @@ export type QA = { question: string; answer: string };
 
 export type InterviewerTone = "friendly" | "neutral" | "tough";
 
+export type QuestionKind = "followup" | "new_topic";
+export type NextQuestion = { kind: QuestionKind; text: string };
+
 export async function nextQuestion(
   role: string,
   history: QA[],
   tone: InterviewerTone = "friendly",
   kind: InterviewKind = "behavioral",
   about = "",
-): Promise<string> {
+  topicState: { followupsInCurrentTopic: number; maxFollowupsPerTopic: number; topicsCompleted: number } = {
+    followupsInCurrentTopic: 0,
+    maxFollowupsPerTopic: 3,
+    topicsCompleted: 0,
+  },
+): Promise<NextQuestion> {
   try {
-    const { text } = await post<{ text: string }>("/api/coach", { kind: "interview-question", role, history, tone, kind2: kind, about }, 22000);
-    return text;
+    const result = await post<NextQuestion>(
+      "/api/coach",
+      { kind: "interview-question", role, history, tone, kind2: kind, about, ...topicState },
+      22000,
+    );
+    return result;
   } catch (err) {
     console.warn("Using built-in question:", err);
-    return pickFallbackQuestion(
+    // Fallback: force a new topic when we can't reach Gemini. Followups need live context we can't fake.
+    const text = pickFallbackQuestion(
       history.map((h) => h.question),
       Math.random,
       role,
       kind,
     );
+    return { kind: "new_topic", text };
   }
 }
 

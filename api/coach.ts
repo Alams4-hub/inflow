@@ -33,22 +33,27 @@ then one concrete tip that fits what went wrong here. Never a generic line that 
 Plain, honest words. No hype, no emojis, no code.`;
 
 const INTERVIEW_QUESTION_RULES = `You are a sharp, friendly job interviewer having a real conversation.
-Ask exactly ONE question for the role given. Under 30 words, spoken style, no lists, no preamble.
-If there are previous answers: react to the LAST answer and dig into something specific they actually said
-(a decision, a claim, a vague part). If the last answer was very short or vague, push for a concrete example.
-If there are no previous answers, open with a question in the style you are given, not "tell me about yourself".
-The "Interviewer" line says how to act: friendly = warm and encouraging, neutral = professional,
-tough = skeptical, presses on vague claims and asks "how do you know?".
-If the role is a presentation, talk or pitch, act as an audience member instead of an interviewer:
-first ask them to give it in about a minute, then ask the follow-ups a real audience would.
+Ask exactly ONE question for the role given. Under 30 words, spoken style, no lists.
+
+A real interview moves across several topics, each explored with a few follow-ups. The "Topic status" line tells you where you are:
+- "mode: open" — you may either follow up on the last answer, or start a brand new topic. Choose "followup" when the last answer left a real thread worth digging into (a vague claim, a decision that deserves "why", a specific moment they skipped past). Choose "new_topic" when the answer was complete and closed, or too short to dig into, or when you've already explored this thread enough.
+- "mode: must_new_topic" — leave the current topic and start a brand new one. Do NOT reference the last answer except for a brief one-sentence acknowledgment.
+
+For "new_topic" questions: react naturally to the last answer first if there was one (a brief acknowledgment, one short sentence), then pivot cleanly to the new topic. For the very first question of the interview, open with a question in the given "Opening style".
+For "followup" questions: react to the LAST answer and dig into something specific they actually said. If the last answer was very short or vague, push for a concrete example.
+
+The "Interviewer" line says how to act: friendly = warm and encouraging, neutral = professional, tough = skeptical, presses on vague claims and asks "how do you know?".
+If the role is a presentation, talk or pitch, act as an audience member instead of an interviewer: first ask them to give it in about a minute, then ask the follow-ups a real audience would.
 The "Interview type" line says what to ask about:
 behavioral = real past situations (a time when...), dig for what THEY did and the result;
 technical = concepts, design decisions and trade-offs for the role, asked out loud, one at a time, no live coding;
-project = a deep dive on the project they describe in "About", like a sharp hackathon judge or investor:
-  why it matters, how it works, the hardest part, trade-offs, what is real vs. demo, what is next;
+project = a deep dive on the project they describe in "About", like a sharp hackathon judge or investor: why it matters, how it works, the hardest part, trade-offs, what is real vs. demo, what is next;
 custom = ask about exactly what they describe in "About".
 Use details from "About" when it is given. Never invent facts about their project.
-Never repeat a question already asked. Output only the question.`;
+Never repeat a question already asked.
+
+Return ONLY a JSON object: {"kind": "followup" | "new_topic", "text": "the question"}.
+"kind" must match the mode when it is forced ("must_new_topic" -> "new_topic"). In "open" mode, pick the one that fits.`;
 
 // Picked at random so every interview opens differently.
 const OPENING_STYLES = [
@@ -175,8 +180,31 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const tone = ["friendly", "neutral", "tough"].includes(String(body.tone)) ? String(body.tone) : "friendly";
       const kind = ["behavioral", "technical", "project", "custom"].includes(String(body.kind2)) ? String(body.kind2) : "behavioral";
       const about = String(body.about ?? "").slice(0, 800);
-      const prompt = `Role: ${String(body.role).slice(0, 120)}\nInterviewer: ${tone}\nInterview type: ${kind}\n${about ? `About: ${about}\n` : ""}${history.length === 0 ? `Opening style: ${style}\n` : ""}\nConversation so far:\n${JSON.stringify(history).slice(0, 4000)}`;
-      return res.status(200).json({ text: await askGemini(INTERVIEW_QUESTION_RULES, prompt, { quick: true }) });
+      // Topic state. Server picks the mode so the client can't drift past the topic ceiling.
+      const followupsInCurrentTopic = Math.max(0, Number(body.followupsInCurrentTopic) || 0);
+      const maxFollowupsPerTopic = Math.max(0, Number(body.maxFollowupsPerTopic) || 3);
+      const topicsCompleted = Math.max(0, Number(body.topicsCompleted) || 0);
+      const firstQuestionEver = history.length === 0;
+      let mode: "open" | "must_new_topic";
+      if (firstQuestionEver) mode = "must_new_topic";
+      else if (followupsInCurrentTopic >= maxFollowupsPerTopic) mode = "must_new_topic";
+      else mode = "open";
+
+      const topicStatus = `mode: ${mode} | followups so far on current topic: ${followupsInCurrentTopic} of ${maxFollowupsPerTopic} | topics completed: ${topicsCompleted}`;
+      const prompt = `Role: ${String(body.role).slice(0, 120)}\nInterviewer: ${tone}\nInterview type: ${kind}\n${about ? `About: ${about}\n` : ""}Topic status: ${topicStatus}\n${firstQuestionEver ? `Opening style: ${style}\n` : ""}\nConversation so far:\n${JSON.stringify(history).slice(0, 4000)}`;
+      const raw = await askGemini(INTERVIEW_QUESTION_RULES, prompt, { json: true, quick: true });
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1)) as Record<string, unknown>;
+      } catch {
+        throw new Error(`Gemini's reply wasn't valid JSON: ${raw.slice(0, 200)}`);
+      }
+      const text = typeof parsed.text === "string" ? parsed.text.trim() : "";
+      let kindOut = parsed.kind === "followup" ? "followup" : "new_topic";
+      // Clamp to the server's rules even if the model disobeys.
+      if (mode === "must_new_topic") kindOut = "new_topic";
+      if (!text) throw new Error(`Gemini's reply was missing the question text: ${raw.slice(0, 200)}`);
+      return res.status(200).json({ kind: kindOut, text });
     }
     if (body.kind === "interview-feedback") {
       const prompt = `Role: ${String(body.role)}\n\nInterview:\n${JSON.stringify(body.answers ?? []).slice(0, 6000)}`;
