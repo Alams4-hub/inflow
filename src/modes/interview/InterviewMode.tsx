@@ -51,12 +51,18 @@ type Attempt = {
 type CoachState = Coaching | { error: string } | "loading";
 
 // A question and every try at it (you can answer again from the report).
-type Answer = { question: string; attempts: Attempt[] };
+// `topicIndex` groups answers by topic in the final report.
+type Answer = { question: string; attempts: Attempt[]; topicIndex: number };
 
 type Phase = "setup" | "asking" | "speaking" | "ready" | "recording" | "processing" | "done";
 type LevelRef = MutableRefObject<(() => number) | null>;
 
-const QUESTION_COUNT = 3;
+// Structure of a session: TOPIC_COUNT separate topics, up to MAX_FOLLOWUPS_PER_TOPIC follow-ups each.
+// Gemini decides between followup and new_topic in "open" mode; the server forces a new topic once
+// follow-ups on a topic hit the ceiling. Total questions range from TOPIC_COUNT (3) to
+// TOPIC_COUNT * (1 + MAX_FOLLOWUPS_PER_TOPIC) (12).
+const TOPIC_COUNT = 3;
+const MAX_FOLLOWUPS_PER_TOPIC = 3;
 const latest = (a: Answer) => a.attempts[a.attempts.length - 1];
 // Wall-clock time. Only called from event handlers, never while rendering.
 const now = () => Date.now();
@@ -390,6 +396,10 @@ export default function InterviewMode({ heart, baseline, gazeRef, onCoach }: Pro
   const [voice, setVoice] = useState<"elevenlabs" | "browser" | null>(null);
   const [retryIndex, setRetryIndex] = useState<number | null>(null);
   const [answerStart, setAnswerStart] = useState(0);
+  // Topic state. Current topic index (0-based) and follow-ups asked on it so far
+  // (0 means the next question will be the topic's opening question).
+  const [topicIndex, setTopicIndex] = useState(0);
+  const [followupsInTopic, setFollowupsInTopic] = useState(0);
 
   // Keep the latest values in refs, so async steps and animation loops read current data.
   const heartRef = useRef(heart);
@@ -411,29 +421,47 @@ export default function InterviewMode({ heart, baseline, gazeRef, onCoach }: Pro
   const micLevelRef: LevelRef = useRef(null);
   const voiceLevelRef: LevelRef = useRef(null);
 
+  // Speak the question, then auto-start recording. The "Start answering" button only
+  // appears if auto-start fails (mic blocked); otherwise you just talk when the voice stops.
   const say = async (q: string) => {
     setQuestion(q);
     setPhase("speaking");
     onCoachRef.current({ text: "Listen to the question, then answer when you're ready.", tone: "quiet" });
     setVoice(await speak(q, (level) => (voiceLevelRef.current = level)));
-    setPhase("ready");
+    await startAnswer();
   };
 
-  const ask = async (history: QA[]) => {
+  // Ask the next question, with topic state so the server can enforce the ceiling.
+  // `topicsCompletedCount` is the number of topics fully answered (closed) before this call.
+  const ask = async (history: QA[], followupsSoFar: number, topicsCompletedCount: number) => {
     setPhase("asking");
     setError(null);
     onCoachRef.current({
       text: history.length ? "The interviewer is thinking about what you said..." : "The interviewer is picking your first question...",
       tone: "info",
     });
-    await say(await nextQuestion(role, history, tone, kind, about));
+    const result = await nextQuestion(role, history, tone, kind, about, {
+      followupsInCurrentTopic: followupsSoFar,
+      maxFollowupsPerTopic: MAX_FOLLOWUPS_PER_TOPIC,
+      topicsCompleted: topicsCompletedCount,
+    });
+    // Advance topic bookkeeping based on what the server decided.
+    if (result.kind === "new_topic" && history.length > 0) {
+      setTopicIndex((i) => i + 1);
+      setFollowupsInTopic(0);
+    } else if (result.kind === "followup") {
+      setFollowupsInTopic((n) => n + 1);
+    }
+    await say(result.text);
   };
 
   const start = () => {
     setAnswers([]);
     setFeedback(null);
     setRetryIndex(null);
-    void ask([]);
+    setTopicIndex(0);
+    setFollowupsInTopic(0);
+    void ask([], 0, 0);
   };
 
   const retry = (index: number) => {
@@ -453,6 +481,8 @@ export default function InterviewMode({ heart, baseline, gazeRef, onCoach }: Pro
       onCoachRef.current({ text: "Listening. I won't interrupt. Take your time.", tone: "quiet" });
     } catch {
       setError("InFlow needs your microphone. Allow it and try again.");
+      // Fall back to the manual "Start answering" button so the user can retry after fixing permissions.
+      setPhase("ready");
     }
   };
 
@@ -562,16 +592,27 @@ export default function InterviewMode({ heart, baseline, gazeRef, onCoach }: Pro
       return;
     }
 
-    const all = [...prev, { question, attempts: [attempt] }];
+    const all = [...prev, { question, attempts: [attempt], topicIndex }];
     setAnswers(all);
     coachAttempt(question, attempt);
-    if (all.length >= QUESTION_COUNT) {
+
+    // End check: we're done when the last topic has had its full follow-up quota.
+    const atTopicCeiling = followupsInTopic >= MAX_FOLLOWUPS_PER_TOPIC;
+    const onLastTopic = topicIndex >= TOPIC_COUNT - 1;
+    if (onLastTopic && atTopicCeiling) {
       setPhase("done");
       onCoachRef.current({ text: "Interview done. Pick any answer and try it again.", tone: "info" });
       void refreshFeedback(all);
-    } else {
-      await ask(all.map((a) => ({ question: a.question, answer: latest(a).transcript })));
+      return;
     }
+
+    // Pass the real state. Server forces must_new_topic when followups hit the max,
+    // and `ask()` updates topicIndex / followupsInTopic based on what the server decides.
+    await ask(
+      all.map((a) => ({ question: a.question, answer: latest(a).transcript })),
+      followupsInTopic,
+      topicIndex,
+    );
   };
 
   if (phase === "setup") {
@@ -585,7 +626,7 @@ export default function InterviewMode({ heart, baseline, gazeRef, onCoach }: Pro
         onKind={setKind}
         about={about}
         onAbout={setAbout}
-        questionCount={QUESTION_COUNT}
+        topicCount={TOPIC_COUNT}
         onStart={start}
       />
     );
@@ -608,8 +649,19 @@ export default function InterviewMode({ heart, baseline, gazeRef, onCoach }: Pro
             {feedback}
           </p>
         )}
-        {answers.map((a, i) => (
-          <AnswerCard key={i} a={a} n={i + 1} onRetry={() => retry(i)} coachings={coachings} />
+        {/* Group answers by topic. Each topic header; the opening question + its follow-ups nested below. */}
+        {Array.from(new Set(answers.map((a) => a.topicIndex))).map((ti) => (
+          <section key={ti} style={{ marginTop: 32 }}>
+            <h3 style={{ color: color.muted, fontSize: 14, textTransform: "uppercase", letterSpacing: 1.2, marginBottom: 8 }}>
+              Topic {ti + 1}
+            </h3>
+            {answers
+              .map((a, i) => ({ a, i }))
+              .filter(({ a }) => a.topicIndex === ti)
+              .map(({ a, i }) => (
+                <AnswerCard key={i} a={a} n={i + 1} onRetry={() => retry(i)} coachings={coachings} />
+              ))}
+          </section>
         ))}
         <button onClick={() => setPhase("setup")} style={{ marginTop: 16 }}>
           New interview

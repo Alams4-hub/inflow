@@ -69,11 +69,11 @@ type Props = {
   onRole: (role: string) => void;
   tone: InterviewerTone;
   onTone: (tone: InterviewerTone) => void;
-  questionCount: number;
+  topicCount: number;
   onStart: () => void;
 };
 
-export default function InterviewSetup({ role, onRole, tone, onTone, kind, onKind, about, onAbout, questionCount, onStart }: Props) {
+export default function InterviewSetup({ role, onRole, tone, onTone, kind, onKind, about, onAbout, topicCount, onStart }: Props) {
   const known = ROLE_GROUPS.some((g) => g.roles.includes(role));
   const [choice, setChoice] = useState(known ? role : OTHER);
   const [custom, setCustom] = useState(known ? "" : role);
@@ -91,7 +91,7 @@ export default function InterviewSetup({ role, onRole, tone, onTone, kind, onKin
       <div>
         <h2 className="setup-title">Train your communication</h2>
         <p style={{ color: color.muted, fontSize: "1.2rem", lineHeight: 1.5, maxWidth: "44ch", margin: "0 0 40px" }}>
-          InFlow asks {questionCount} questions out loud, follows up on what you actually say, and shows you where your nerves
+          InFlow covers {topicCount} topics out loud, follows up on what you actually say, and shows you where your nerves
           helped and where they hurt.
         </p>
 
